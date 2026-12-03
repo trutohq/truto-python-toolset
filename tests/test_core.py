@@ -7,6 +7,7 @@ twice, through the sync and the async path.
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 import truto_agent_core.platform_mcp as platform_mcp
@@ -215,8 +216,11 @@ class TestHostileOrBrokenResponses:
     async def test_an_event_stream_that_stays_open_is_read_up_to_the_answer(
         self, server, path
     ):
+        # The fake keeps the stream open for 30 seconds after the answer.
+        started = time.monotonic()
         output = await list_contacts(server, path, resource="openstream")
         assert output == {"result": []}
+        assert time.monotonic() - started < 5
 
     async def test_a_request_that_gets_no_answer_times_out(
         self, server, path, monkeypatch
