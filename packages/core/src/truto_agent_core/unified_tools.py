@@ -60,32 +60,69 @@ class UnifiedTool:
         self._pinned = pinned
 
     def run(self, args: Any) -> str:
-        invalid = self._check(args)
-        if invalid:
-            return invalid
+        checked = self._check(args)
+        if isinstance(checked, str):
+            return checked
         try:
-            result = self._client.call_tool(self.name, {**args, **self._pinned})
+            result = self._client.call_tool(self.name, checked)
         except Exception as error:
-            return _failed(error)
-        return _result_text(result)
+            return self._failed(error)
+        return self._result_text(result)
 
     async def arun(self, args: Any) -> str:
-        invalid = self._check(args)
-        if invalid:
-            return invalid
+        checked = self._check(args)
+        if isinstance(checked, str):
+            return checked
         try:
-            result = await self._client.acall_tool(self.name, {**args, **self._pinned})
+            result = await self._client.acall_tool(self.name, checked)
         except Exception as error:
-            return _failed(error)
-        return _result_text(result)
+            return self._failed(error)
+        return self._result_text(result)
 
-    def _check(self, args: Any) -> str | None:
+    def _check(self, args: Any) -> dict[str, Any] | str:
+        """The arguments to send, with the pinned ones set, or the error text.
+
+        Checked against the tool's schema, as LangChain.js and the other
+        TypeScript frameworks do before a tool runs, so the model hears what
+        was wrong without a request. A top-level null counts as left out.
+        """
         if not isinstance(args, dict):
             return _error("INVALID_ARGUMENTS", "arguments must be an object")
+        args = {key: value for key, value in args.items() if value is not None}
+        properties = self.input_schema.get("properties") or {}
+        if self.input_schema.get("additionalProperties") is False:
+            unknown = [
+                str(key)
+                for key in args
+                if key not in properties and key not in self._pinned
+            ]
+            if unknown:
+                return _error(
+                    "INVALID_ARGUMENTS", f"unknown arguments: {', '.join(unknown)}"
+                )
+        missing = [
+            key for key in self.input_schema.get("required") or [] if key not in args
+        ]
+        if missing:
+            return _error(
+                "INVALID_ARGUMENTS", f"missing arguments: {', '.join(missing)}"
+            )
+        for key, spec in properties.items():
+            expected = spec.get("type") if isinstance(spec, dict) else None
+            if key in args and not _is_type(args[key], expected):
+                return _error("INVALID_ARGUMENTS", f"{key} must be of type {expected}")
         invalid = _check_query(args.get("query"))
         if invalid:
             return _error("INVALID_ARGUMENTS", invalid)
-        return None
+        # Pinned arguments always override what the model sends.
+        return {**args, **self._pinned}
+
+    def _failed(self, error: Exception) -> str:
+        return _error("TOOL_FAILED", self._client.redact(str(error)))
+
+    def _result_text(self, result: dict[str, Any]) -> str:
+        # A result can echo the request; the token never reaches the model.
+        return self._client.redact(_result_text(result))
 
 
 def load_unified_tools(
@@ -108,7 +145,7 @@ def load_unified_tools(
         client_version=client_version,
         base_url=base_url,
     )
-    return _build(client, client.list_tools(), pinned, wanted, unified_model)
+    return _build(client, client.list_tools(wanted), pinned, wanted, unified_model)
 
 
 async def aload_unified_tools(
@@ -129,7 +166,9 @@ async def aload_unified_tools(
         client_version=client_version,
         base_url=base_url,
     )
-    return _build(client, await client.alist_tools(), pinned, wanted, unified_model)
+    return _build(
+        client, await client.alist_tools(wanted), pinned, wanted, unified_model
+    )
 
 
 def _options(
@@ -178,11 +217,11 @@ def _build(
         description = tool.get("description")
         description = description if isinstance(description, str) else ""
         if unified_model:
-            description = f"{description} The unified model is {unified_model}."
+            description = f"{description} The unified model is {unified_model}.".strip()
         built.append(
             UnifiedTool(
                 name=tool["name"],
-                description=description.strip(),
+                description=description,
                 input_schema=_without_pinned(tool.get("inputSchema"), pinned),
                 client=client,
                 pinned=pinned,
@@ -241,8 +280,25 @@ def _result_text(result: dict[str, Any]) -> str:
     return out
 
 
-def _failed(error: Exception) -> str:
-    return _error("TOOL_FAILED", str(error))
+_JSON_TYPES: dict[str, tuple[type, ...]] = {
+    "string": (str,),
+    "object": (dict,),
+    "array": (list,),
+    "integer": (int,),
+    "number": (int, float),
+    "boolean": (bool,),
+}
+
+
+def _is_type(value: Any, expected: Any) -> bool:
+    """Whether ``value`` has JSON type ``expected``; any other type passes."""
+    kinds = _JSON_TYPES.get(expected) if isinstance(expected, str) else None
+    if kinds is None:
+        return True
+    # A bool is an int in Python, never a number in JSON.
+    if isinstance(value, bool) and expected != "boolean":
+        return False
+    return isinstance(value, kinds)
 
 
 def _error(code: str, message: str) -> str:

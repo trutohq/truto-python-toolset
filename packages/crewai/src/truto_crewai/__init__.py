@@ -6,7 +6,7 @@ import json
 import keyword
 from collections.abc import Sequence
 from importlib.metadata import version as _version
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
 from crewai.tools import BaseTool
 from pydantic import (
@@ -15,6 +15,7 @@ from pydantic import (
     Field,
     PrivateAttr,
     ValidationError,
+    WithJsonSchema,
     create_model,
 )
 from truto_agent_core import (
@@ -32,9 +33,11 @@ _JSON_TYPES: dict[str, Any] = {
     "integer": int,
     "number": float,
     "boolean": bool,
-    "object": dict[str, Any],
-    "array": list[Any],
 }
+# CrewAI sends tool schemas in strict mode, where an object or array with no
+# listed fields can only ever be empty. So query and body are shown to the
+# model as a JSON string, and decoded before the call. A dict is taken too.
+_AS_JSON = {"object": dict, "array": list}
 
 
 class TrutoUnifiedTool(BaseTool):
@@ -42,6 +45,7 @@ class TrutoUnifiedTool(BaseTool):
 
     _definition: UnifiedTool = PrivateAttr()
     _fields: dict[str, str] = PrivateAttr()
+    _json: dict[str, type] = PrivateAttr()
 
     def _run(self, **kwargs: Any) -> str:
         args = self._arguments(kwargs)
@@ -63,10 +67,20 @@ class TrutoUnifiedTool(BaseTool):
             validated = self.args_schema.model_validate(kwargs)
         except ValidationError as error:
             return _error_text(f"{self.name} arguments: {error}")
-        return {
-            self._fields.get(name, name): value
-            for name, value in validated.model_dump(exclude_none=True).items()
-        }
+        args: dict[str, Any] = {}
+        for name, value in validated.model_dump(exclude_none=True).items():
+            key = self._fields.get(name, name)
+            expected = self._json.get(key)
+            if expected is not None and isinstance(value, str):
+                try:
+                    value = json.loads(value)
+                except ValueError:
+                    return _error_text(f"{key} must be JSON")
+            if expected is not None and not isinstance(value, expected):
+                kind = "an object" if expected is dict else "an array"
+                return _error_text(f"{key} must be {kind}")
+            args[key] = value
+        return args
 
 
 def get_unified_tools(
@@ -128,7 +142,7 @@ async def aget_unified_tools(
 
 
 def _to_crewai(definition: UnifiedTool) -> BaseTool:
-    model, fields = _args_model(definition)
+    model, fields, as_json = _args_model(definition)
     tool = TrutoUnifiedTool(
         name=definition.name,
         description=definition.description,
@@ -136,35 +150,49 @@ def _to_crewai(definition: UnifiedTool) -> BaseTool:
     )
     tool._definition = definition
     tool._fields = fields
+    tool._json = as_json
     return tool
 
 
-def _args_model(definition: UnifiedTool) -> tuple[type[BaseModel], dict[str, str]]:
+def _args_model(
+    definition: UnifiedTool,
+) -> tuple[type[BaseModel], dict[str, str], dict[str, type]]:
     """A pydantic model of the tool's top-level arguments, which CrewAI needs.
 
-    Returns the model and a map from each renamed field back to its argument.
+    Returns the model, a map from each renamed field back to its argument, and
+    the arguments sent as a JSON string with the type each must decode to.
     """
     schema = definition.input_schema
     properties = schema.get("properties") or {}
     required = set(schema.get("required") or [])
     fields: dict[str, Any] = {}
     renamed: dict[str, str] = {}
-    for index, (key, spec) in enumerate(properties.items()):
+    as_json: dict[str, type] = {}
+    for key, spec in properties.items():
         spec = spec if isinstance(spec, dict) else {}
-        kind = (
-            _JSON_TYPES.get(spec.get("type"), Any)
-            if isinstance(spec.get("type"), str)
-            else Any
-        )
+        json_type = spec.get("type") if isinstance(spec.get("type"), str) else None
+        description = spec.get("description")
+        if json_type in _AS_JSON:
+            as_json[key] = _AS_JSON[json_type]
+            shown = f"A JSON {json_type}, as a string. {description or ''}".strip()
+            description = shown
+            kind: Any = Annotated[
+                Any, WithJsonSchema({"type": "string", "description": shown})
+            ]
+        else:
+            kind = _JSON_TYPES.get(json_type, Any) if json_type else Any
         name = key
         if (
             not key.isidentifier()
             or keyword.iskeyword(key)
             or key.startswith(("_", "model_"))
         ):
+            # A name no property has, so two arguments never share a field.
+            index = 0
+            while f"argument_{index}" in properties or f"argument_{index}" in fields:
+                index += 1
             name = f"argument_{index}"
             renamed[name] = key
-        description = spec.get("description")
         if key in required:
             field = Field(..., alias=key, description=description)
         else:
@@ -176,7 +204,7 @@ def _args_model(definition: UnifiedTool) -> tuple[type[BaseModel], dict[str, str
         __config__=ConfigDict(populate_by_name=True, extra="ignore"),
         **fields,
     )
-    return model, renamed
+    return model, renamed, as_json
 
 
 def _error_text(message: str) -> str:

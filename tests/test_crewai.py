@@ -132,3 +132,60 @@ def test_names_itself_truto_crewai(server):
     assert re.fullmatch(
         r"truto-crewai/\d+\.\d+\.\d+", server.calls()[0].headers["user-agent"]
     )
+
+
+def test_objects_are_shown_to_the_model_as_json_strings(server):
+    # CrewAI sends tool schemas in strict mode, where an object with no listed
+    # fields can only be empty.
+    tools = get_unified_tools(
+        ACCOUNT, **config(server), tools=["create_unified_record"]
+    )
+    properties = tools[0].args_schema.model_json_schema()["properties"]
+    for key in ("query", "body"):
+        shown = properties[key]
+        types = [shown.get("type")] + [s.get("type") for s in shown.get("anyOf", [])]
+        assert "object" not in types
+        assert "string" in types
+
+
+def test_a_json_string_body_is_sent_as_an_object(server):
+    tools = get_unified_tools(
+        ACCOUNT, **config(server), tools=["create_unified_record"]
+    )
+    output = json.loads(
+        tools[0].run(**CONTACTS, body='{"name": "Ada"}', query='{"a": "b"}')
+    )
+    assert output["result"][0]["body"] == {"name": "Ada"}
+    assert output["result"][0]["query"] == {"a": "b"}
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [("{not json", "body must be JSON"), ("[1]", "body must be an object")],
+)
+def test_a_body_that_is_not_a_json_object_is_refused(server, body, message):
+    tools = get_unified_tools(
+        ACCOUNT, **config(server), tools=["create_unified_record"]
+    )
+    output = json.loads(tools[0].run(**CONTACTS, body=body))
+    assert output["error"] == "INVALID_ARGUMENTS"
+    assert message in output["message"]
+    assert server.calls() == []
+
+
+def test_renamed_arguments_never_share_a_field():
+    from truto_crewai import _args_model
+
+    class Definition:
+        name = "t"
+        input_schema = {
+            "properties": {
+                "bad-key": {"type": "string"},
+                "argument_0": {"type": "string"},
+            },
+            "required": [],
+        }
+
+    model, renamed, _ = _args_model(Definition())
+    assert len(model.model_fields) == 2
+    assert renamed == {"argument_1": "bad-key"}

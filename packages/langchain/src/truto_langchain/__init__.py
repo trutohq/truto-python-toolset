@@ -6,7 +6,8 @@ from collections.abc import Sequence
 from importlib.metadata import version as _version
 from typing import Any
 
-from langchain_core.tools import BaseTool, StructuredTool
+from langchain_core.tools import BaseTool
+from pydantic import PrivateAttr
 from truto_agent_core import (
     UNIFIED_TOOL_NAMES,
     UnifiedTool,
@@ -16,6 +17,25 @@ from truto_agent_core import (
 
 __version__ = _version("truto-langchain")
 _CLIENT = {"client_name": "truto-langchain", "client_version": __version__}
+
+
+class TrutoUnifiedTool(BaseTool):
+    """A Truto unified API tool, pinned to one connected account.
+
+    Its schema is the server's own, less the pinned arguments. Errors come
+    back as text (the core never raises), so the agent loop keeps going and
+    the model can read what went wrong.
+    """
+
+    _definition: UnifiedTool = PrivateAttr()
+
+    # `self` is positional-only, so an argument the model names `self` lands
+    # in kwargs (and is refused as unknown) instead of breaking the call.
+    def _run(self, /, **kwargs: Any) -> str:
+        return self._definition.run(kwargs)
+
+    async def _arun(self, /, **kwargs: Any) -> str:
+        return await self._definition.arun(kwargs)
 
 
 def get_unified_tools(
@@ -77,21 +97,18 @@ async def aget_unified_tools(
 
 
 def _to_langchain(definition: UnifiedTool) -> BaseTool:
-    # Errors come back as text (run never raises), so the agent loop keeps
-    # going and the model can read what went wrong.
-    def run(**kwargs: Any) -> str:
-        return definition.run(kwargs)
-
-    async def arun(**kwargs: Any) -> str:
-        return await definition.arun(kwargs)
-
-    return StructuredTool(
+    tool = TrutoUnifiedTool(
         name=definition.name,
         description=definition.description,
         args_schema=definition.input_schema,
-        func=run,
-        coroutine=arun,
     )
+    tool._definition = definition
+    return tool
 
 
-__all__ = ["UNIFIED_TOOL_NAMES", "aget_unified_tools", "get_unified_tools"]
+__all__ = [
+    "UNIFIED_TOOL_NAMES",
+    "TrutoUnifiedTool",
+    "aget_unified_tools",
+    "get_unified_tools",
+]

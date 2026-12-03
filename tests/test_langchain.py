@@ -105,3 +105,21 @@ def test_names_itself_truto_langchain(server):
 def test_refuses_an_unknown_tool(server):
     with pytest.raises(ValueError, match="Unknown unified tool"):
         get_unified_tools(ACCOUNT, **config(server), tools=["run_proxy_method"])
+
+
+@pytest.mark.parametrize("name", ["self", "run_manager", "config", "callbacks"])
+async def test_an_argument_named_like_a_parameter_comes_back_as_text(server, name):
+    tool = by_name(get_unified_tools(ACCOUNT, **config(server)), "list_unified_records")
+    args = {**CONTACTS, name: {}}
+    for output in (tool.invoke(args), await tool.ainvoke(args)):
+        assert json.loads(output)["error"] == "INVALID_ARGUMENTS"
+    assert server.calls() == []
+
+
+def test_the_schema_is_the_servers_own(server):
+    from langchain_core.utils.function_calling import convert_to_openai_tool
+
+    tool = by_name(get_unified_tools(ACCOUNT, **config(server)), "list_unified_records")
+    parameters = convert_to_openai_tool(tool)["function"]["parameters"]
+    assert parameters["properties"]["query"] == {"type": "object"}
+    assert parameters["required"] == ["unified_model", "resource"]

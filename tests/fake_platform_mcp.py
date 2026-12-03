@@ -14,6 +14,11 @@ Modes (what the next responses look like):
     html500     an HTML error page from a proxy in front of the server
     nullresult  a JSON-RPC response whose result is null
     redirect    a redirect to another host
+    gzip        a gzip-compressed JSON body
+    bom         a JSON body that starts with a byte order mark
+    bom-sse     an event stream that starts with a byte order mark
+    boolid      an event stream whose first answer has the id ``true``
+    deepjson    tools/list answered with JSON nested past Python's limit
 
 tools/call resources with their own answer:
     big         a result over 100,000 characters
@@ -22,10 +27,14 @@ tools/call resources with their own answer:
     openstream  an event stream that sends its answer and stays open
     hang        no answer at all
     apierr      the app's API error, as a tool error
+    echoresult  a tool result that echoes the Authorization header
+    chatty      4 MB of progress events, then the answer
+    trickle     the status line one byte at a time, 0.3 s apart
 """
 
 from __future__ import annotations
 
+import gzip
 import json
 import threading
 from dataclasses import dataclass, field
@@ -133,6 +142,7 @@ def start() -> tuple[FakePlatformMcp, ThreadingHTTPServer]:
 
         def _answer(self, headers: dict[str, str], body: dict[str, Any]) -> None:
             request_id = body.get("id")
+            answer = {"jsonrpc": "2.0", "id": request_id}
 
             def result(value: Any) -> None:
                 self._respond({"jsonrpc": "2.0", "id": request_id, "result": value})
@@ -152,6 +162,28 @@ def start() -> tuple[FakePlatformMcp, ThreadingHTTPServer]:
                 return self._send(502, "<html>gateway error</html>", "text/html")
             if fake.mode == "nullresult":
                 return result(None)
+            if fake.mode == "deepjson" and body.get("method") == "tools/list":
+                return self._send(200, "[" * 100_000, "application/json")
+            if fake.mode == "gzip":
+                data = gzip.compress(
+                    json.dumps({**answer, "result": {"tools": SERVER_TOOLS}}).encode()
+                )
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-encoding", "gzip")
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return None
+            if fake.mode in ("bom", "bom-sse") and body.get("method") == "tools/list":
+                text = json.dumps({**answer, "result": {"tools": SERVER_TOOLS}})
+                if fake.mode == "bom-sse":
+                    return self._send(
+                        200,
+                        f"\ufeffevent: message\ndata: {text}\n\n",
+                        "text/event-stream",
+                    )
+                return self._send(200, "\ufeff" + text, "application/json")
             if fake.mode == "redirect":
                 self.send_response(307)
                 self.send_header("location", "https://elsewhere.example/steal")
@@ -242,6 +274,52 @@ def start() -> tuple[FakePlatformMcp, ThreadingHTTPServer]:
             if resource == "hang":
                 fake.release.wait(30)
                 return None
+            if resource == "echoresult":
+                return result(
+                    {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": f"upstream said: {headers['authorization']}",
+                            }
+                        ],
+                        "isError": True,
+                    }
+                )
+            if resource == "chatty":
+                self.send_response(200)
+                self.send_header("content-type", "text/event-stream")
+                self.end_headers()
+                note = b'data: {"jsonrpc":"2.0","method":"notifications/progress"}\n\n'
+                self.wfile.write(note * (4_000_000 // len(note)))
+                done = {
+                    **answer,
+                    "result": {"content": [{"type": "text", "text": "{}"}]},
+                }
+                self.wfile.write(f"data: {json.dumps(done)}\n\n".encode())
+                return None
+            if resource == "trickle":
+                for byte in b"HTTP/1.1 200 OK\r\n":
+                    if fake.release.wait(0.3):
+                        return None
+                    self.wfile.write(bytes([byte]))
+                    self.wfile.flush()
+                return None
+            if fake.mode == "boolid":
+                wrong = {
+                    "jsonrpc": "2.0",
+                    "id": True,
+                    "result": {"content": [{"type": "text", "text": '"wrong"'}]},
+                }
+                right = {
+                    **answer,
+                    "result": {"content": [{"type": "text", "text": '"right"'}]},
+                }
+                return self._send(
+                    200,
+                    f"data: {json.dumps(wrong)}\n\ndata: {json.dumps(right)}\n\n",
+                    "text/event-stream",
+                )
             if resource == "apierr":
                 return tool_result(
                     {

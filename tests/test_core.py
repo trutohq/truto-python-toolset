@@ -306,3 +306,141 @@ class TestRequests:
             await load(server, path, token="wrong-token")
         assert "HTTP 401" in str(error.value)
         assert "wrong-token" not in str(error.value)
+
+
+class TestResponsesThatCostMemoryOrTime:
+    async def test_asks_for_an_uncompressed_body(self, server, path):
+        await load(server, path)
+        assert server.seen[0].headers["accept-encoding"] == "identity"
+
+    async def test_a_compressed_body_is_refused_before_it_is_inflated(
+        self, server, path
+    ):
+        server.mode = "gzip"
+        with pytest.raises(PlatformMcpError, match="gzip-encoded"):
+            await load(server, path)
+
+    async def test_the_time_limit_covers_a_response_that_trickles_in(
+        self, server, path, monkeypatch
+    ):
+        tool = by_name(await load(server, path), "list_unified_records")
+        monkeypatch.setattr(platform_mcp, "REQUEST_TIMEOUT_SECONDS", 1.0)
+        started = time.monotonic()
+        output = json.loads(
+            await run(tool, path, {"unified_model": "crm", "resource": "trickle"})
+        )
+        assert "timed out" in output["message"]
+        assert time.monotonic() - started < 2
+
+    async def test_a_long_event_stream_is_read_in_one_pass(self, server, path):
+        started = time.monotonic()
+        output = await list_contacts(server, path, resource="chatty")
+        assert output == {}
+        assert time.monotonic() - started < 5
+
+    async def test_only_the_named_tools_are_kept_from_the_list(self, server, path):
+        client = PlatformMcpClient(token=TOKEN, base_url=server.base_url, **CLIENT)
+        names = ["get_unified_record"]
+        tools = (
+            client.list_tools(names)
+            if path == "sync"
+            else await client.alist_tools(names)
+        )
+        assert [t["name"] for t in tools] == names
+
+    @pytest.mark.parametrize("mode", ["bom", "bom-sse"])
+    async def test_a_byte_order_mark_is_dropped(self, server, path, mode):
+        server.mode = mode
+        assert len(await load(server, path)) == 2
+
+    async def test_an_answer_with_the_id_true_is_not_taken_for_id_1(self, server, path):
+        # A new client's first request has the id 1.
+        client = PlatformMcpClient(token=TOKEN, base_url=server.base_url, **CLIENT)
+        server.mode = "boolid"
+        args = {
+            "integrated_account_id": ACCOUNT,
+            "unified_model": "crm",
+            "resource": "x",
+        }
+        if path == "sync":
+            result = client.call_tool("list_unified_records", args)
+        else:
+            result = await client.acall_tool("list_unified_records", args)
+        assert server.calls()[0].body["id"] == 1
+        assert result["content"][0]["text"] == '"right"'
+
+    async def test_json_nested_too_deep_fails_as_a_platform_mcp_error(
+        self, server, path
+    ):
+        server.mode = "deepjson"
+        with pytest.raises(PlatformMcpError, match="HTTP 200"):
+            await load(server, path)
+
+
+class TestTheTokenStaysOut:
+    async def test_of_a_result_that_echoes_it(self, server, path):
+        tool = by_name(await load(server, path), "list_unified_records")
+        output = await run(
+            tool, path, {"unified_model": "crm", "resource": "echoresult"}
+        )
+        assert TOKEN not in output
+        assert "Bearer [token]" in output
+
+    async def test_of_the_exception_chain(self, path):
+        client = PlatformMcpClient(token=TOKEN, base_url="http://127.0.0.1:9", **CLIENT)
+        with pytest.raises(PlatformMcpError) as error:
+            if path == "sync":
+                client.list_tools()
+            else:
+                await client.alist_tools()
+        assert error.value.__context__ is None
+        assert error.value.__cause__ is None
+
+    @pytest.mark.parametrize("token", ["abc\\def", 'abc"def', "abc,def"])
+    def test_a_token_json_would_escape_is_refused(self, token):
+        with pytest.raises(PlatformMcpError, match="bearer token"):
+            PlatformMcpClient(token=token, **CLIENT)
+
+    def test_a_server_error_that_is_not_text_is_redacted(self):
+        client = PlatformMcpClient(token=TOKEN, **CLIENT)
+        with pytest.raises(PlatformMcpError) as error:
+            client._result(
+                "tools/call", 200, {"error": {"message": {"echo": f"Bearer {TOKEN}"}}}
+            )
+        assert TOKEN not in str(error.value)
+
+
+class TestArgumentsAreCheckedAgainstTheSchema:
+    @pytest.mark.parametrize(
+        ("args", "message"),
+        [
+            ({"unified_model": "crm"}, "missing arguments: resource"),
+            ({"unified_model": "crm", "resource": None}, "missing arguments"),
+            ({"unified_model": "crm", "resource": 1}, "resource must be of type"),
+            ({"unified_model": "crm", "resource": True}, "resource must be of type"),
+            (
+                {"unified_model": "crm", "resource": "x", "query": []},
+                "query must be of type object",
+            ),
+            (
+                {"unified_model": "crm", "resource": "x", "self": {}},
+                "unknown arguments: self",
+            ),
+        ],
+    )
+    async def test_refuses_before_any_request(self, server, path, args, message):
+        tool = by_name(await load(server, path), "list_unified_records")
+        output = json.loads(await run(tool, path, args))
+        assert output["error"] == "INVALID_ARGUMENTS"
+        assert message in output["message"]
+        assert server.calls() == []
+
+    async def test_a_null_optional_argument_is_left_out(self, server, path):
+        tool = by_name(await load(server, path), "list_unified_records")
+        await run(tool, path, {"unified_model": "crm", "resource": "x", "query": None})
+        assert "query" not in server.calls()[0].body["params"]["arguments"]
+
+    async def test_nan_is_refused_without_a_request(self, server, path):
+        output = await list_contacts(server, path, query={"limit": float("nan")})
+        assert output["error"] == "TOOL_FAILED"
+        assert server.calls() == []
