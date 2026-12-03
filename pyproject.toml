@@ -1,0 +1,39 @@
+# A uv workspace. Each package under packages/ is published to PyPI on its
+# own; this root is never published.
+[project]
+name = "truto-python-toolset"
+version = "0.0.0"
+requires-python = ">=3.10"
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+truto-agent-core = { workspace = true }
+truto-langchain = { workspace = true }
+truto-crewai = { workspace = true }
+
+[dependency-groups]
+dev = [
+  "truto-agent-core",
+  "truto-langchain",
+  "truto-crewai",
+  "pytest>=8",
+  "pytest-asyncio>=0.24",
+  "ruff>=0.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
