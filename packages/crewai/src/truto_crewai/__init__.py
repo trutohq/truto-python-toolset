@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+import json
 import keyword
 from collections.abc import Sequence
 from importlib.metadata import version as _version
 from typing import Any, Optional
 
 from crewai.tools import BaseTool
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, create_model
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    create_model,
+)
 from truto_agent_core import (
     UNIFIED_TOOL_NAMES,
     UnifiedTool,
@@ -36,19 +44,28 @@ class TrutoUnifiedTool(BaseTool):
     _fields: dict[str, str] = PrivateAttr()
 
     def _run(self, **kwargs: Any) -> str:
-        return self._definition.run(self._arguments(kwargs))
+        args = self._arguments(kwargs)
+        return args if isinstance(args, str) else self._definition.run(args)
 
     async def _arun(self, **kwargs: Any) -> str:
-        return await self._definition.arun(self._arguments(kwargs))
+        args = self._arguments(kwargs)
+        return args if isinstance(args, str) else await self._definition.arun(args)
 
-    def _arguments(self, kwargs: dict[str, Any]) -> dict[str, Any]:
-        # CrewAI validates the arguments and passes every field, the ones the
-        # model left out as None. Those are dropped: Truto refuses a null body.
-        # Fields not in the schema (the account among them) never get here.
+    def _arguments(self, kwargs: dict[str, Any]) -> dict[str, Any] | str:
+        """The arguments to send, or the error to return as text.
+
+        Validated here as well, since CrewAI before 1.10 passes the model's
+        arguments through as sent. Fields not in the schema (the account among
+        them) are dropped, and so are fields left out or None: CrewAI passes
+        every field, and Truto refuses a null body.
+        """
+        try:
+            validated = self.args_schema.model_validate(kwargs)
+        except ValidationError as error:
+            return _error_text(f"{self.name} arguments: {error}")
         return {
             self._fields.get(name, name): value
-            for name, value in kwargs.items()
-            if value is not None
+            for name, value in validated.model_dump(exclude_none=True).items()
         }
 
 
@@ -160,6 +177,15 @@ def _args_model(definition: UnifiedTool) -> tuple[type[BaseModel], dict[str, str
         **fields,
     )
     return model, renamed
+
+
+def _error_text(message: str) -> str:
+    # The shape the core gives its own errors, so the model reads one format.
+    return json.dumps(
+        {"error": "INVALID_ARGUMENTS", "message": message},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
 
 
 __all__ = [

@@ -84,9 +84,26 @@ def test_passes_query_and_body_through(server):
 
 def test_a_missing_required_argument_is_refused_before_any_request(server):
     tool = by_name(get_unified_tools(ACCOUNT, **config(server)), "list_unified_records")
-    with pytest.raises(ValueError, match="resource"):
-        tool.run(unified_model="crm")
+    # CrewAI 1.10 and later refuse it in run(); earlier versions pass it
+    # through, and the tool refuses it itself.
+    try:
+        output = tool.run(unified_model="crm")
+    except ValueError as error:
+        assert "resource" in str(error)
+    else:
+        assert json.loads(output)["error"] == "INVALID_ARGUMENTS"
+    output = json.loads(tool._run(unified_model="crm"))
+    assert output["error"] == "INVALID_ARGUMENTS"
+    assert "resource" in output["message"]
     assert server.calls() == []
+
+
+def test_the_tool_drops_an_account_it_is_handed_unvalidated(server):
+    # What CrewAI before 1.10 hands _run: the model's arguments as sent.
+    tool = by_name(get_unified_tools(ACCOUNT, **config(server)), "list_unified_records")
+    tool._run(**CONTACTS, integrated_account_id=OTHER_ACCOUNT)
+    sent = server.calls()[0].body["params"]["arguments"]
+    assert sent["integrated_account_id"] == ACCOUNT
 
 
 async def test_runs_async(server):

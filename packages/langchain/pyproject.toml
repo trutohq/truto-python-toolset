@@ -7,7 +7,7 @@ license = "MIT"
 requires-python = ">=3.10"
 dependencies = [
   "truto-agent-core>=0.1.0,<0.2",
-  "langchain-core>=0.3.30,<2",
+  "langchain-core>=0.3.36,<2",
 ]
 keywords = ["truto", "langchain", "agents", "tools", "unified-api"]
 

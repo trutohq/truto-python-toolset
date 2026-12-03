@@ -3636,7 +3636,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "crewai", specifier = ">=0.100" },
+    { name = "crewai", specifier = ">=1.7.0,<2" },
     { name = "pydantic", specifier = ">=2" },
     { name = "truto-agent-core", editable = "packages/core" },
 ]
@@ -3653,7 +3653,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "langchain-core", specifier = ">=0.3.30,<2" },
+    { name = "langchain-core", specifier = ">=0.3.36,<2" },
     { name = "truto-agent-core", editable = "packages/core" },
 ]
 
