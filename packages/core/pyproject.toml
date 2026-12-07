@@ -1,7 +1,7 @@
 [project]
 name = "truto-agent-core"
 version = "0.1.0"
-description = "Shared Platform MCP client and unified tool definitions for Truto's agent framework packages (truto-langchain, truto-crewai)."
+description = "Shared Platform MCP client and unified tool definitions for Truto's agent framework packages (langchain-truto, truto-crewai)."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"

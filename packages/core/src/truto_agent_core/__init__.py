@@ -1,4 +1,4 @@
-"""The core truto-langchain and truto-crewai share: a Platform MCP client and
+"""The core langchain-truto and truto-crewai share: a Platform MCP client and
 the unified tools, pinned to one connected account."""
 
 from .platform_mcp import (

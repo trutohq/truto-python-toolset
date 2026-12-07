@@ -13,13 +13,13 @@ members = ["packages/*"]
 
 [tool.uv.sources]
 truto-agent-core = { workspace = true }
-truto-langchain = { workspace = true }
+langchain-truto = { workspace = true }
 truto-crewai = { workspace = true }
 
 [dependency-groups]
 dev = [
   "truto-agent-core",
-  "truto-langchain",
+  "langchain-truto",
   "truto-crewai",
   "pytest>=8",
   "pytest-asyncio>=0.24",

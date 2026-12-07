@@ -1,11 +1,11 @@
-# truto-langchain
+# langchain-truto
 
 Truto's unified APIs as [LangChain](https://python.langchain.com) tools. One set of tools works for every app in a category: the same `list_unified_records` call lists contacts from whichever CRM your customer connected.
 
 ## Installation
 
 ```bash
-pip install truto-langchain
+pip install langchain-truto
 ```
 
 The example below also uses `langchain` and `langchain-openai`.
@@ -16,7 +16,7 @@ The example below also uses `langchain` and `langchain-openai`.
 import os
 
 from langchain.agents import create_agent
-from truto_langchain import get_unified_tools
+from langchain_truto import get_unified_tools
 
 tools = get_unified_tools(
     INTEGRATED_ACCOUNT_ID,

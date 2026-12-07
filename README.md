@@ -4,7 +4,7 @@ Truto's unified APIs as tools for Python agent frameworks. One set of tools work
 
 | Package | Framework |
 | --- | --- |
-| [truto-langchain](packages/langchain) | LangChain and LangGraph |
+| [langchain-truto](packages/langchain) | LangChain and LangGraph |
 | [truto-crewai](packages/crewai) | CrewAI |
 | [truto-agent-core](packages/core) | The shared core both depend on |
 

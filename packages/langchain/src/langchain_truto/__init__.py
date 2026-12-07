@@ -15,7 +15,9 @@ from truto_agent_core import (
     load_unified_tools,
 )
 
-__version__ = _version("truto-langchain")
+__version__ = _version("langchain-truto")
+# The User-Agent keeps the name `truto-langchain`, like the other Truto clients
+# (`truto-<name>/<version>`), so the developer adoption dashboard counts it.
 _CLIENT = {"client_name": "truto-langchain", "client_version": __version__}
 
 

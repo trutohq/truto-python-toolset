@@ -11,7 +11,7 @@ import re
 
 import pytest
 from fake_platform_mcp import ACCOUNT, OTHER_ACCOUNT, TOKEN
-from truto_langchain import UNIFIED_TOOL_NAMES, aget_unified_tools, get_unified_tools
+from langchain_truto import UNIFIED_TOOL_NAMES, aget_unified_tools, get_unified_tools
 
 CONTACTS = {"unified_model": "crm", "resource": "contacts"}
 
