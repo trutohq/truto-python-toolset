@@ -64,7 +64,7 @@ The tests run against a fake Platform MCP server on localhost, so they need no T
 
 ## Releasing
 
-Bump `version` in a package's `pyproject.toml` and merge to `main`. The workflow tests and builds every package, then publishes each one whose version isn't on PyPI yet, through PyPI trusted publishing (no stored token).
+Bump `version` in a package's `pyproject.toml` and merge to `main`. The workflow tests and builds every package, then publishes each one whose version isn't on PyPI yet, through PyPI trusted publishing (no stored token). Each package publishes from its own GitHub environment (`pypi-truto-agent-core`, `pypi-langchain-truto`, `pypi-truto-crewai`), with `truto-agent-core` first.
 
 When a package needs a change in `truto-agent-core`, bump `truto-agent-core` first or in the same change, and raise the package's lower bound on it.
 

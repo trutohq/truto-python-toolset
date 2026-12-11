@@ -55,12 +55,15 @@ jobs:
           name: dist
           path: dist/
 
-  # Kept apart from the build, so no project code runs while the job can
-  # get a PyPI token. PyPI trusted publishing: no stored token.
-  publish:
+  # Each package publishes in its own job, kept apart from the build so no
+  # project code runs while the job can get a PyPI token (trusted publishing:
+  # no stored token). PyPI ties each package's trusted publisher to its own
+  # GitHub environment. The core goes first, so a package is never on PyPI
+  # before the core it needs.
+  publish-core:
     needs: build
     runs-on: ubuntu-latest
-    environment: pypi
+    environment: pypi-truto-agent-core
     permissions:
       id-token: write
     steps:
@@ -68,14 +71,42 @@ jobs:
         with:
           name: dist
           path: dist/
-      # The core goes first, so a package is never on PyPI before the core it
-      # needs.
-      - run: mkdir core && mv dist/truto_agent_core-* core/
+      - run: mkdir out && mv dist/truto_agent_core-* out/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          packages-dir: core/
+          packages-dir: out/
           skip-existing: true
+
+  publish-langchain:
+    needs: publish-core
+    runs-on: ubuntu-latest
+    environment: pypi-langchain-truto
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist
+          path: dist/
+      - run: mkdir out && mv dist/langchain_truto-* out/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          packages-dir: dist/
+          packages-dir: out/
+          skip-existing: true
+
+  publish-crewai:
+    needs: publish-core
+    runs-on: ubuntu-latest
+    environment: pypi-truto-crewai
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist
+          path: dist/
+      - run: mkdir out && mv dist/truto_crewai-* out/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: out/
           skip-existing: true
