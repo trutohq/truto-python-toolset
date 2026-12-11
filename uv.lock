@@ -1479,12 +1479,14 @@ source = { editable = "packages/langchain" }
 dependencies = [
     { name = "langchain-core", version = "1.7.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "langchain-core", version = "1.8.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "pydantic" },
     { name = "truto-agent-core" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "langchain-core", specifier = ">=0.3.36,<2" },
+    { name = "pydantic", specifier = ">=2,<3" },
     { name = "truto-agent-core", editable = "packages/core" },
 ]
 

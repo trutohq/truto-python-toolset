@@ -161,7 +161,11 @@ def test_a_json_string_body_is_sent_as_an_object(server):
 
 @pytest.mark.parametrize(
     ("body", "message"),
-    [("{not json", "body must be JSON"), ("[1]", "body must be an object")],
+    [
+        ("{not json", "body must be JSON"),
+        ("[1]", "body must be an object"),
+        ("[" * 100_000, "body must be JSON"),  # too deep for the parser
+    ],
 )
 def test_a_body_that_is_not_a_json_object_is_refused(server, body, message):
     tools = get_unified_tools(

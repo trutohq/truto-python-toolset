@@ -74,7 +74,7 @@ class TrutoUnifiedTool(BaseTool):
             if expected is not None and isinstance(value, str):
                 try:
                     value = json.loads(value)
-                except ValueError:
+                except (ValueError, RecursionError):
                     return _error_text(f"{key} must be JSON")
             if expected is not None and not isinstance(value, expected):
                 kind = "an object" if expected is dict else "an array"

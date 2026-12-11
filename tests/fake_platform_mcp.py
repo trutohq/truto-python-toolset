@@ -22,7 +22,8 @@ Modes (what the next responses look like):
 
 tools/call resources with their own answer:
     big         a result over 100,000 characters
-    echoerr     a JSON-RPC error that echoes the Authorization header
+    echoerr     a JSON-RPC error that echoes the Authorization header, in its
+                message and its data
     huge        a 6 MB body
     openstream  an event stream that sends its answer and stays open
     hang        no answer at all
@@ -156,8 +157,9 @@ def start() -> tuple[FakePlatformMcp, ThreadingHTTPServer]:
                     }
                 )
 
+            # Truto answers a rejected token with an OAuth-style body.
             if headers.get("authorization") != f"Bearer {TOKEN}":
-                return self._send(401, "Unauthorized", "text/plain")
+                return self._send(401, '{"error":"invalid_token"}', "application/json")
             if fake.mode == "html500":
                 return self._send(502, "<html>gateway error</html>", "text/html")
             if fake.mode == "nullresult":
@@ -242,6 +244,7 @@ def start() -> tuple[FakePlatformMcp, ThreadingHTTPServer]:
                             "code": -32000,
                             "message": f"echo: {headers['authorization']} "
                             + "y" * 5_000,
+                            "data": {"sent": [headers["authorization"]]},
                         },
                     }
                 )

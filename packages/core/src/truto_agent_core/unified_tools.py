@@ -64,20 +64,18 @@ class UnifiedTool:
         if isinstance(checked, str):
             return checked
         try:
-            result = self._client.call_tool(self.name, checked)
+            return self._result_text(self._client.call_tool(self.name, checked))
         except Exception as error:
             return self._failed(error)
-        return self._result_text(result)
 
     async def arun(self, args: Any) -> str:
         checked = self._check(args)
         if isinstance(checked, str):
             return checked
         try:
-            result = await self._client.acall_tool(self.name, checked)
+            return self._result_text(await self._client.acall_tool(self.name, checked))
         except Exception as error:
             return self._failed(error)
-        return self._result_text(result)
 
     def _check(self, args: Any) -> dict[str, Any] | str:
         """The arguments to send, with the pinned ones set, or the error text.
@@ -271,7 +269,8 @@ def _result_text(result: dict[str, Any]) -> str:
         and isinstance(part.get("text"), str)
     )
     out = text or _json(result.get("structuredContent"))
-    if len(out) > MAX_RESULT_CHARS:
+    # Counted in UTF-16 units, as JavaScript counts a string's length.
+    if len(out.encode("utf-16-le")) // 2 > MAX_RESULT_CHARS:
         return _error(
             "RESULT_TOO_LARGE",
             "The result is too large. Ask for fewer rows with query.limit, or "

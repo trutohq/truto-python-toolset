@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import codecs
-import concurrent.futures
 import itertools
 import json
 import re
+import threading
 from collections.abc import Collection, Coroutine
 from typing import Any, TypeVar
 
@@ -23,7 +23,7 @@ DEFAULT_BASE_URL = "https://api.truto.one"
 PROTOCOL_VERSION = "2026-07-28"
 # Platform MCP sends its whole tool list in one page; this only stops a
 # misbehaving server from looping forever.
-MAX_TOOL_PAGES = 5
+MAX_TOOL_PAGES = 20
 # A unified call waits on the app behind it; past this the request is dropped.
 # It bounds the whole request, headers and body, not each read.
 REQUEST_TIMEOUT_SECONDS = 120.0
@@ -74,6 +74,7 @@ class PlatformMcpClient:
                 "character a bearer token can't hold"
             )
         self._token = token
+        self._auth = _BearerAuth(token)
         self._url = (base_url or DEFAULT_BASE_URL).rstrip("/") + "/platform/mcp"
         self._client_info = {"name": client_name, "version": client_version}
         self._user_agent = f"{client_name}/{client_version}"
@@ -125,8 +126,10 @@ class PlatformMcpClient:
         self, method: str, params: dict[str, Any], name: str | None = None
     ) -> dict[str, Any]:
         request_id = next(self._ids)
+        # The token is added by self._auth as the request goes out, never put
+        # in a local here: crash reporters such as Sentry record the locals of
+        # every frame an error passes through.
         headers = {
-            "Authorization": f"Bearer {self._token}",
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
             # A compressed body would be inflated before it could be counted.
@@ -170,11 +173,22 @@ class PlatformMcpClient:
                 f"Platform MCP {method} failed: "
                 f"{self._error_text(f'{type(error).__name__}: {error}')}"
             )
+        except PlatformMcpError as error:
+            # Raised while reading, in frames that hold the raw response.
+            failure = error.with_traceback(None)
         # Raised here, not in the except block: the httpx error, whose request
         # holds the Authorization header, is not chained to it.
         if failure is not None:
             raise failure
-        return self._result(method, status, message)
+        try:
+            return self._result(method, status, message)
+        except PlatformMcpError as error:
+            failure = error.with_traceback(None)
+        # The response can echo the token, and crash reporters record the
+        # locals of every frame on the traceback, so it is raised from here
+        # with the response dropped.
+        del message
+        raise failure
 
     async def _send(
         self, headers: dict[str, str], body: bytes, request_id: int
@@ -185,7 +199,7 @@ class PlatformMcpClient:
             timeout=REQUEST_TIMEOUT_SECONDS, follow_redirects=False
         ) as http:
             async with http.stream(
-                "POST", self._url, headers=headers, content=body
+                "POST", self._url, headers=headers, content=body, auth=self._auth
             ) as res:
                 encoding = res.headers.get("content-encoding", "identity").strip()
                 if encoding.lower() not in ("", "identity"):
@@ -201,13 +215,15 @@ class PlatformMcpClient:
                 return res.status_code, reader.finish()
 
     def _result(self, method: str, status: int, message: Any) -> dict[str, Any]:
-        if isinstance(message, dict) and message.get("error"):
-            error = message["error"]
-            text = error.get("message") if isinstance(error, dict) else error
+        # Only a JSON-RPC error object. A rejected token gets an OAuth-style
+        # body whose `error` is a string; that falls through to the HTTP status.
+        error = message.get("error") if isinstance(message, dict) else None
+        if isinstance(error, dict) and error:
             raise PlatformMcpError(
-                f"Platform MCP {method} failed: {self._error_text(text)}",
-                error.get("code") if isinstance(error, dict) else None,
-                error.get("data") if isinstance(error, dict) else None,
+                f"Platform MCP {method} failed: "
+                f"{self._error_text(error.get('message'))}",
+                error.get("code"),
+                self._redact_data(error.get("data")),
             )
         # The body is left out of the message, which can reach the model: a
         # proxy in front of base_url could echo the request back.
@@ -215,6 +231,21 @@ class PlatformMcpClient:
         if not 200 <= status < 300 or not isinstance(result, dict):
             raise PlatformMcpError(f"Platform MCP {method} failed with HTTP {status}")
         return result
+
+    def _redact_data(self, data: Any) -> Any:
+        """Error data with the token replaced, since callers may log it.
+
+        None of the token's characters change when written as JSON, so it is
+        replaced in the JSON text.
+        """
+        if data is None:
+            return None
+        try:
+            return json.loads(
+                self.redact(json.dumps(data, ensure_ascii=False, default=str))
+            )
+        except (ValueError, RecursionError):
+            return None
 
     def _error_text(self, value: Any) -> str:
         """The token never goes into an error, even if the server echoes it."""
@@ -230,14 +261,46 @@ class PlatformMcpClient:
         return text
 
 
+class _BearerAuth(httpx.Auth):
+    """Sets the Authorization header as each request is sent."""
+
+    def __init__(self, token: str) -> None:
+        self._token = token
+
+    def __repr__(self) -> str:
+        return "_BearerAuth([token])"
+
+    def auth_flow(self, request: httpx.Request):  # type: ignore[no-untyped-def]
+        request.headers["Authorization"] = f"Bearer {self._token}"
+        yield request
+
+
 def _sync(coroutine: Coroutine[Any, Any, _T]) -> _T:
     """Runs the async request from sync code, on its own thread and loop.
 
     So the sync methods share the async path's single deadline, and work
-    whether or not the caller's thread already runs an event loop.
+    whether or not the caller's thread already runs an event loop. The thread
+    is a daemon and the wait wakes often, so Ctrl-C stops the caller at once
+    instead of after the request's timeout.
     """
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coroutine).result()
+    outcome: list[Any] = []
+
+    def run() -> None:
+        try:
+            outcome.append((True, asyncio.run(coroutine)))
+        except BaseException as error:  # handed to the caller's thread
+            outcome.append((False, error))
+
+    thread = threading.Thread(target=run, name="truto-platform-mcp", daemon=True)
+    thread.start()
+    # A blocking join isn't woken by Ctrl-C on every platform; waking every
+    # tenth of a second lets the signal's KeyboardInterrupt through.
+    while thread.is_alive():
+        thread.join(0.1)
+    ok, value = outcome.pop()
+    if ok:
+        return value  # type: ignore[no-any-return]
+    raise value
 
 
 def _tools_of(
@@ -284,8 +347,13 @@ class _MessageReader:
             raise PlatformMcpError(
                 f"Platform MCP response is larger than {MAX_BODY_BYTES} bytes"
             )
+        # A break can start up to 3 characters before the new text ("\r\n\r").
+        start = max(0, len(self._text) - 3)
         self._text += self._decoder.decode(chunk)
         if not self._stream:
+            return None
+        # Only the new text is searched, so a long event costs linear time.
+        if _EVENT_BREAK.search(self._text, start) is None:
             return None
         # Only the complete events are read; the rest waits for more text.
         *complete, self._text = _EVENT_BREAK.split(self._text)

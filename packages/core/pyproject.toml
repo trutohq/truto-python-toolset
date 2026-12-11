@@ -13,7 +13,7 @@ Documentation = "https://truto.one/docs/guides/assistant/platform-mcp-server"
 Repository = "https://github.com/trutohq/truto-python-toolset"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]

@@ -6,11 +6,15 @@ twice, through the sync and the async path.
 
 from __future__ import annotations
 
+import _thread
 import json
+import threading
 import time
+import traceback
 
 import pytest
 import truto_agent_core.platform_mcp as platform_mcp
+import truto_agent_core.unified_tools as unified_tools
 from fake_platform_mcp import ACCOUNT, OTHER_ACCOUNT, TOKEN
 from truto_agent_core import (
     UNIFIED_TOOL_NAMES,
@@ -176,6 +180,28 @@ class TestResults:
         output = await list_contacts(server, path, resource="big")
         assert output["error"] == "RESULT_TOO_LARGE"
 
+    def test_the_limit_counts_utf_16_units_as_javascript_does(self):
+        def text(n):
+            return unified_tools._result_text(
+                {"content": [{"type": "text", "text": "\U0001f600" * n}]}
+            )
+
+        # Each emoji is two UTF-16 units.
+        assert text(50_000).startswith("\U0001f600")
+        assert json.loads(text(50_001))["error"] == "RESULT_TOO_LARGE"
+
+    async def test_a_result_that_cant_be_read_comes_back_as_text(
+        self, server, path, monkeypatch
+    ):
+        tool = by_name(await load(server, path), "list_unified_records")
+
+        def too_deep(result):
+            raise RecursionError("maximum recursion depth exceeded")
+
+        monkeypatch.setattr(unified_tools, "_result_text", too_deep)
+        output = await run(tool, path, {"unified_model": "crm", "resource": "x"})
+        assert json.loads(output)["error"] == "TOOL_FAILED"
+
     @pytest.mark.parametrize("mode", ["sse", "sse-multi"])
     async def test_reads_a_server_sent_event_response(self, server, path, mode):
         tool = by_name(await load(server, path), "list_unified_records")
@@ -304,8 +330,23 @@ class TestRequests:
     ):
         with pytest.raises(PlatformMcpError) as error:
             await load(server, path, token="wrong-token")
-        assert "HTTP 401" in str(error.value)
+        # The OAuth-style body's string error falls through to the status.
+        assert str(error.value) == "Platform MCP tools/list failed with HTTP 401"
         assert "wrong-token" not in str(error.value)
+
+    def test_ctrl_c_stops_a_sync_call_at_once(self, server, monkeypatch):
+        tool = by_name(
+            load_unified_tools(
+                ACCOUNT, token=TOKEN, base_url=server.base_url, **CLIENT
+            ),
+            "list_unified_records",
+        )
+        monkeypatch.setattr(platform_mcp, "REQUEST_TIMEOUT_SECONDS", 10.0)
+        threading.Timer(0.5, _thread.interrupt_main).start()
+        started = time.monotonic()
+        with pytest.raises(KeyboardInterrupt):
+            tool.run({"unified_model": "crm", "resource": "hang"})
+        assert time.monotonic() - started < 3
 
 
 class TestResponsesThatCostMemoryOrTime:
@@ -337,6 +378,33 @@ class TestResponsesThatCostMemoryOrTime:
         output = await list_contacts(server, path, resource="chatty")
         assert output == {}
         assert time.monotonic() - started < 5
+
+    def test_one_long_event_is_split_once_not_once_per_chunk(self, monkeypatch):
+        class Counting:
+            splits = 0
+
+            def search(self, *args):
+                return BREAK.search(*args)
+
+            def split(self, text):
+                Counting.splits += 1
+                return BREAK.split(text)
+
+        BREAK = platform_mcp._EVENT_BREAK
+        monkeypatch.setattr(platform_mcp, "_EVENT_BREAK", Counting())
+
+        class Response:
+            headers = {"content-type": "text/event-stream"}
+
+        reader = platform_mcp._MessageReader(Response(), 1)
+        event = 'data: {"jsonrpc":"2.0","id":1,"result":{"a":"' + "x" * 50_000
+        chunks = [event[i : i + 100].encode() for i in range(0, len(event), 100)]
+        # The break arrives split across two chunks.
+        chunks += [b'"}}\r\n\r', b"\n"]
+        answers = [reader.feed(chunk) for chunk in chunks]
+        assert answers[-1] == {"jsonrpc": "2.0", "id": 1, "result": {"a": "x" * 50_000}}
+        assert all(answer is None for answer in answers[:-1])
+        assert Counting.splits == 1
 
     async def test_only_the_named_tools_are_kept_from_the_list(self, server, path):
         client = PlatformMcpClient(token=TOKEN, base_url=server.base_url, **CLIENT)
@@ -400,6 +468,47 @@ class TestTheTokenStaysOut:
     def test_a_token_json_would_escape_is_refused(self, token):
         with pytest.raises(PlatformMcpError, match="bearer token"):
             PlatformMcpClient(token=token, **CLIENT)
+
+    @pytest.mark.parametrize(
+        ("base_url", "resource"),
+        [
+            ("http://127.0.0.1:9", None),  # connection refused
+            (None, "echoerr"),  # a JSON-RPC error
+            (None, "huge"),  # too large, raised while reading
+        ],
+    )
+    async def test_of_the_locals_a_crash_reporter_records(
+        self, server, path, base_url, resource
+    ):
+        # Sentry and others record every frame's locals on an error's traceback.
+        client = PlatformMcpClient(
+            token=TOKEN, base_url=base_url or server.base_url, **CLIENT
+        )
+        args = {"integrated_account_id": ACCOUNT, "resource": resource}
+        with pytest.raises(PlatformMcpError) as error:
+            if path == "sync":
+                client.call_tool("list_unified_records", args)
+            else:
+                await client.acall_tool("list_unified_records", args)
+        # The package's own frames; the caller's locals are the caller's.
+        report = "\n".join(
+            f"{name} = {value!r}"
+            for frame, _ in traceback.walk_tb(error.value.__traceback__)
+            if "truto_agent_core" in frame.f_code.co_filename
+            for name, value in frame.f_locals.items()
+        )
+        assert "headers = " in report
+        assert TOKEN not in report
+
+    async def test_of_error_data(self, server, path):
+        client = PlatformMcpClient(token=TOKEN, base_url=server.base_url, **CLIENT)
+        args = {"integrated_account_id": ACCOUNT, "resource": "echoerr"}
+        with pytest.raises(PlatformMcpError) as error:
+            if path == "sync":
+                client.call_tool("list_unified_records", args)
+            else:
+                await client.acall_tool("list_unified_records", args)
+        assert error.value.data == {"sent": ["Bearer [token]"]}
 
     def test_a_server_error_that_is_not_text_is_redacted(self):
         client = PlatformMcpClient(token=TOKEN, **CLIENT)
